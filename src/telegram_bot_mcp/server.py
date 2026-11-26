@@ -1,4 +1,4 @@
-"""MCP server exposing Telegram Bot tools (rich Markdown, streaming drafts, topics) over stdio."""
+"""MCP server exposing Telegram Bot tools (rich Markdown and threaded topics) over stdio."""
 
 from __future__ import annotations
 
@@ -12,14 +12,9 @@ from .telegram_client import TelegramBotClient
 mcp = MCPServer(
     "telegram-bot",
     instructions=(
-        "Single-user Telegram Bot MCP server with Rich Markdown, Streaming Drafts, and "
-        "Threaded Topics support. "
+        "Single-user Telegram Bot MCP server with Rich Markdown and Threaded Topics support. "
         "Use telegram_send_rich_message (or telegram_send_message) for formatted Markdown "
         "responses (supports headings, lists, tables, code blocks, spoilers, math, RTL). "
-        "Use telegram_send_message_draft to stream ephemeral partial updates while generating "
-        "(pass empty text for a 'Thinking...' placeholder, reuse the same non-zero draft_id "
-        "for smooth animation, then finalize with telegram_send_rich_message or "
-        "telegram_send_message). "
         "Use telegram_create_topic / telegram_edit_topic / telegram_close_topic / "
         "telegram_reopen_topic / telegram_delete_topic and pass message_thread_id to talk "
         "in threaded bot chats."
@@ -146,46 +141,6 @@ def telegram_send_message(
 
 
 @mcp.tool()
-def telegram_send_message_draft(
-    draft_id: int,
-    text: str = "",
-    message_thread_id: int | None = None,
-    use_rich_markdown: bool = True,
-    parse_mode: str = "",
-    is_rtl: bool = False,
-    can_stop: bool = False,
-    keep_on_stop: bool = False,
-) -> dict[str, Any]:
-    """Stream an ephemeral partial message draft while generating a response.
-
-    Pass empty text ("") to show Telegram's animated "Thinking..." placeholder.
-    Reuse the same non-zero `draft_id` across consecutive calls to animate updates
-    smoothly. Drafts last ~30 seconds — always call `telegram_send_rich_message` or
-    `telegram_send_message` with the final text to persist the message in chat.
-
-    Args:
-        draft_id: Non-zero integer identifying this stream (e.g., 1, 2, or a timestamp).
-        text: Partial message text so far, or "" for a "Thinking..." placeholder.
-        message_thread_id: Optional topic/thread ID for threaded bot chats.
-        use_rich_markdown: If True (default) and parse_mode is empty, uses sendRichMessageDraft with Markdown.
-        parse_mode: Optional classic parse_mode ("MarkdownV2" or "HTML") to use sendMessageDraft instead.
-        is_rtl: Set True for right-to-left rich drafts.
-        can_stop: Show a Stop button allowing the user to cancel generation.
-        keep_on_stop: Keep the partial draft visible if the user presses Stop.
-    """
-    return _get_client().send_message_draft(
-        draft_id=draft_id,
-        text=text,
-        parse_mode=parse_mode or None,
-        message_thread_id=message_thread_id,
-        use_rich_markdown=use_rich_markdown,
-        is_rtl=is_rtl,
-        can_stop=can_stop,
-        keep_on_stop=keep_on_stop,
-    )
-
-
-@mcp.tool()
 def telegram_create_topic(
     name: str,
     icon_color: str | None = None,
@@ -193,7 +148,7 @@ def telegram_create_topic(
 ) -> dict[str, Any]:
     """Create a new threaded topic in your private bot chat (requires Threaded Mode enabled in @BotFather).
 
-    Returns the topic's `message_thread_id` so you can pass it to send/stream/reply tools.
+    Returns the topic's `message_thread_id` so you can pass it to send/reply tools.
 
     Args:
         name: Topic title (1-128 characters).

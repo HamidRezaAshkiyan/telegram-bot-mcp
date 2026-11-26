@@ -1,4 +1,4 @@
-"""Telegram Bot API client with single-user auth, rich messages, streaming drafts, and topics."""
+"""Telegram Bot API client with single-user auth, rich messages, and threaded topics."""
 
 from __future__ import annotations
 
@@ -327,90 +327,6 @@ class TelegramBotClient:
                 }
             )
         return sent
-
-    # ------------------------------------------------------------------
-    # Streaming Drafts (sendRichMessageDraft / sendMessageDraft)
-    # ------------------------------------------------------------------
-
-    def send_message_draft(
-        self,
-        draft_id: int,
-        text: str = "",
-        *,
-        parse_mode: str | None = None,
-        message_thread_id: int | None = None,
-        use_rich_markdown: bool = True,
-        is_rtl: bool = False,
-        can_stop: bool = False,
-        keep_on_stop: bool = False,
-    ) -> dict[str, Any]:
-        """Stream an ephemeral partial draft (pass empty text for 'Thinking...' placeholder)."""
-        if draft_id == 0:
-            raise ValueError("draft_id must be a non-zero integer.")
-
-        # Empty text shows Telegram's native "Thinking..." placeholder via sendMessageDraft
-        if not text:
-            payload: dict[str, Any] = {
-                "chat_id": self.config.allowed_user_id,
-                "draft_id": draft_id,
-                "text": "",
-            }
-            if message_thread_id is not None:
-                payload["message_thread_id"] = message_thread_id
-            if can_stop:
-                payload["can_stop"] = True
-            if keep_on_stop:
-                payload["keep_on_stop"] = True
-            ok = self._request("sendMessageDraft", payload)
-            return {"ok": bool(ok), "draft_id": draft_id, "mode": "thinking_placeholder"}
-
-        if use_rich_markdown and not parse_mode:
-            rich_payload: dict[str, Any] = {
-                "chat_id": self.config.allowed_user_id,
-                "draft_id": draft_id,
-                "rich_message": build_input_rich_message(
-                    markdown=text[:MAX_RICH_MESSAGE_LENGTH],
-                    is_rtl=is_rtl,
-                ),
-            }
-            if message_thread_id is not None:
-                rich_payload["message_thread_id"] = message_thread_id
-            if can_stop:
-                rich_payload["can_stop"] = True
-            if keep_on_stop:
-                rich_payload["keep_on_stop"] = True
-            try:
-                ok = self._request("sendRichMessageDraft", rich_payload)
-                return {"ok": bool(ok), "draft_id": draft_id, "mode": "rich_markdown"}
-            except RuntimeError:
-                # Fallback to standard sendMessageDraft if rich draft fails
-                pass
-
-        std_payload: dict[str, Any] = {
-            "chat_id": self.config.allowed_user_id,
-            "draft_id": draft_id,
-            "text": text[:MAX_MESSAGE_LENGTH],
-        }
-        if parse_mode:
-            std_payload["parse_mode"] = parse_mode
-        if message_thread_id is not None:
-            std_payload["message_thread_id"] = message_thread_id
-        if can_stop:
-            std_payload["can_stop"] = True
-        if keep_on_stop:
-            std_payload["keep_on_stop"] = True
-
-        try:
-            ok = self._request("sendMessageDraft", std_payload)
-            mode = parse_mode or "plain"
-        except RuntimeError:
-            if parse_mode:
-                std_payload.pop("parse_mode", None)
-                ok = self._request("sendMessageDraft", std_payload)
-                mode = "plain_fallback"
-            else:
-                raise
-        return {"ok": bool(ok), "draft_id": draft_id, "mode": mode}
 
     # ------------------------------------------------------------------
     # Threaded Bot Chats / Forum Topics

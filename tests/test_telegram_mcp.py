@@ -135,39 +135,6 @@ class TestClientApiPayloads(unittest.TestCase):
         self.assertEqual(res[0]["format"], "rich_markdown")
         self.assertEqual(res[0]["message_thread_id"], 77)
 
-    def test_send_message_draft_thinking_and_rich(self) -> None:
-        self.client._request = MagicMock(return_value=True)
-
-        # Empty text -> Thinking... placeholder via sendMessageDraft
-        r1 = self.client.send_message_draft(draft_id=1, text="", message_thread_id=77)
-        self.assertEqual(r1["mode"], "thinking_placeholder")
-        self.client._request.assert_called_with(
-            "sendMessageDraft",
-            {"chat_id": 583946323, "draft_id": 1, "text": "", "message_thread_id": 77},
-        )
-
-        # Rich markdown draft -> sendRichMessageDraft
-        r2 = self.client.send_message_draft(
-            draft_id=1,
-            text="**Streaming**...",
-            message_thread_id=77,
-            can_stop=True,
-        )
-        self.assertEqual(r2["mode"], "rich_markdown")
-        self.client._request.assert_called_with(
-            "sendRichMessageDraft",
-            {
-                "chat_id": 583946323,
-                "draft_id": 1,
-                "rich_message": {"markdown": "**Streaming**..."},
-                "message_thread_id": 77,
-                "can_stop": True,
-            },
-        )
-
-        with self.assertRaises(ValueError):
-            self.client.send_message_draft(draft_id=0, text="hi")
-
     def test_create_forum_topic_payload(self) -> None:
         self.client._request = MagicMock(
             return_value={
