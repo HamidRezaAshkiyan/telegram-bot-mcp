@@ -4,6 +4,7 @@ Security-first, single-user **Telegram Bot MCP server** designed for **Google An
 
 Supports Telegram's modern Bot API capabilities:
 - **Rich Message Formatting (`sendRichMessage`):** Full Markdown & HTML formatting up to **32,768 characters** per message (headings, lists, tables, code blocks, spoilers, collapsible quotes, math formulas, and native RTL support).
+- **Single-Call Automatic Streaming (`telegram_stream_message`):** Pass the full Markdown message in **one** MCP tool call; the server slices it on word/line boundaries, animates progressive drafts over a reused keep-alive HTTP connection (`sendRichMessageDraft`), and persists the final message with `sendRichMessage`.
 - **Threaded Bot Chats (`createForumTopic` & `message_thread_id`):** Create, rename, close, reopen, and delete topics right inside your private chat with the bot (requires **Threaded Mode** enabled in `@BotFather`), and route messages, files, and updates per thread.
 - **Strict single-user private-chat auth:** Only accepts private messages where both `from.id` and `chat.id` match `TELEGRAM_ALLOWED_USER_ID`. All other chats/users are silently ignored.
 - **Persistent `update_id` cursor:** Tracks the last processed update in `~/.config/telegram-bot-mcp/state.json` (mode `0600`) so cron/polling runs never process the same message twice.
@@ -16,6 +17,7 @@ Supports Telegram's modern Bot API capabilities:
 | `telegram_get_bot_info` | Calls `getMe` to verify connectivity and check whether `has_topics_enabled` is active. |
 | `telegram_send_rich_message` | Sends a Telegram Rich Message (`sendRichMessage`) using full Markdown or HTML (up to 32,768 chars, supports `message_thread_id`, `is_rtl`). |
 | `telegram_send_message` | Sends a message (defaults to Rich Markdown; also supports `rich_html`, `MarkdownV2`, `HTML`, or plain text) with `message_thread_id`. |
+| `telegram_stream_message` | Accepts a full Markdown message in one call, automatically animates progressive drafts (`sendRichMessageDraft`), and persists the final message (`sendRichMessage`). |
 | `telegram_create_topic` | Creates a new topic (`createForumTopic`) in your private bot chat and returns its `message_thread_id`. |
 | `telegram_edit_topic` | Renames or updates the icon of an existing topic (`editForumTopic`). |
 | `telegram_close_topic` | Closes an open topic (`closeForumTopic`). |

@@ -12,9 +12,12 @@ from .telegram_client import TelegramBotClient
 mcp = MCPServer(
     "telegram-bot",
     instructions=(
-        "Single-user Telegram Bot MCP server with Rich Markdown and Threaded Topics support. "
-        "Use telegram_send_rich_message (or telegram_send_message) for formatted Markdown "
-        "responses (supports headings, lists, tables, code blocks, spoilers, math, RTL). "
+        "Single-user Telegram Bot MCP server with Rich Markdown, single-call automatic "
+        "streaming, and Threaded Topics support. "
+        "Use telegram_stream_message to pass a complete Markdown message once and have the "
+        "server automatically animate it via Telegram drafts before persisting it. "
+        "Use telegram_send_rich_message (or telegram_send_message) for instant formatted "
+        "Markdown responses without streaming animation. "
         "Use telegram_create_topic / telegram_edit_topic / telegram_close_topic / "
         "telegram_reopen_topic / telegram_delete_topic and pass message_thread_id to talk "
         "in threaded bot chats."
@@ -138,6 +141,45 @@ def telegram_send_message(
         "chunks_sent": len(sent),
         "messages": sent,
     }
+
+
+@mcp.tool()
+def telegram_stream_message(
+    markdown: str,
+    message_thread_id: int | None = None,
+    is_rtl: bool = False,
+    reply_to_message_id: int | None = None,
+    disable_notification: bool = False,
+    steps: int = 10,
+    step_delay_ms: int = 180,
+    show_thinking: bool = False,
+) -> dict[str, Any]:
+    """Stream a complete Rich Markdown message automatically in a single tool call.
+
+    The server slices the message on word/line boundaries, animates progressive
+    drafts over a reused keep-alive HTTP connection (`sendRichMessageDraft`), and
+    automatically persists the final message with `sendRichMessage`.
+
+    Args:
+        markdown: Complete Rich Markdown message to stream and persist.
+        message_thread_id: Optional topic/thread ID for threaded bot chats.
+        is_rtl: Set True for right-to-left languages (e.g., Persian/Arabic).
+        reply_to_message_id: Optional Telegram message ID to reply to.
+        disable_notification: Send the final persisted message silently if True.
+        steps: Target number of animated draft steps (2-25, default 10).
+        step_delay_ms: Delay between draft frames in milliseconds (50-1000, default 180).
+        show_thinking: If True, briefly shows Telegram's "Thinking..." placeholder first.
+    """
+    return _get_client().stream_rich_message(
+        markdown=markdown,
+        message_thread_id=message_thread_id,
+        is_rtl=is_rtl,
+        reply_to_message_id=reply_to_message_id,
+        disable_notification=disable_notification,
+        steps=steps,
+        step_delay_ms=step_delay_ms,
+        show_thinking=show_thinking,
+    )
 
 
 @mcp.tool()

@@ -14,6 +14,7 @@ from telegram_bot_mcp.telegram_client import (
     TelegramBotClient,
     UpdateStateStore,
     build_input_rich_message,
+    build_stream_steps,
     chunk_text,
     format_incoming_message,
     is_authorized_message,
@@ -134,6 +135,43 @@ class TestClientApiPayloads(unittest.TestCase):
         )
         self.assertEqual(res[0]["format"], "rich_markdown")
         self.assertEqual(res[0]["message_thread_id"], 77)
+
+    def test_build_stream_steps(self) -> None:
+        self.assertEqual(build_stream_steps("short"), [])
+        text = " ".join(f"word{i}" for i in range(40))
+        steps = build_stream_steps(text, max_steps=5, min_chunk_chars=30)
+        self.assertTrue(2 <= len(steps) <= 6)
+        for prev, curr in zip(steps, steps[1:]):
+            self.assertTrue(curr.startswith(prev))
+        self.assertTrue(text.startswith(steps[-1]))
+        self.assertLess(len(steps[-1]), len(text))
+
+    def test_stream_rich_message_single_call(self) -> None:
+        self.client._request = MagicMock(
+            side_effect=[
+                True,  # thinking placeholder
+                True,  # draft 1
+                True,  # draft 2
+                {"message_id": 55, "message_thread_id": 77, "date": 1700000002},  # final sendRichMessage
+            ]
+        )
+        long_md = " ".join(f"token{i}" for i in range(30))
+        with patch("telegram_bot_mcp.telegram_client.time.sleep", return_value=None):
+            res = self.client.stream_rich_message(
+                markdown=long_md,
+                message_thread_id=77,
+                steps=3,
+                step_delay_ms=50,
+                show_thinking=True,
+            )
+        self.assertTrue(res["ok"])
+        self.assertGreaterEqual(res["drafts_sent"], 2)
+        self.assertEqual(res["chunks_sent"], 1)
+        # First call is thinking placeholder, last call is final sendRichMessage
+        first_method = self.client._request.call_args_list[0].args[0]
+        last_method = self.client._request.call_args_list[-1].args[0]
+        self.assertEqual(first_method, "sendMessageDraft")
+        self.assertEqual(last_method, "sendRichMessage")
 
     def test_create_forum_topic_payload(self) -> None:
         self.client._request = MagicMock(

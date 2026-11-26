@@ -17,8 +17,8 @@ telegram-bot-mcp/
 │   ├── __init__.py
 │   ├── __main__.py        # stdio entry point
 │   ├── config.py          # Env / .env loader & validation
-│   ├── telegram_client.py # Bot API wrapper (rich messages, topics, auth, state)
-│   └── server.py          # MCPServer tool definitions (12 tools)
+│   ├── telegram_client.py # Bot API wrapper (rich messages, single-call streaming, topics, auth, state)
+│   └── server.py          # MCPServer tool definitions (13 tools)
 └── tests/
     └── test_telegram_mcp.py
 ```

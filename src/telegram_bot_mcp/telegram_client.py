@@ -1,9 +1,10 @@
-"""Telegram Bot API client with single-user auth, rich messages, and threaded topics."""
+"""Telegram Bot API client with single-user auth, rich messages, single-call streaming, and topics."""
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 from datetime import datetime, timezone
@@ -76,6 +77,40 @@ def chunk_text(text: str, max_len: int = MAX_MESSAGE_LENGTH) -> list[str]:
         chunks.append(remaining[:split_at].rstrip())
         remaining = remaining[split_at:].lstrip()
     return [c for c in chunks if c]
+
+
+def build_stream_steps(
+    text: str,
+    max_steps: int = 10,
+    min_chunk_chars: int = 40,
+) -> list[str]:
+    """Build progressive prefixes of `text` aligned to whitespace/newline boundaries.
+
+    Returns intermediate draft prefixes (excluding the full final text, which is
+    persisted separately via sendRichMessage).
+    """
+    stripped = text.strip()
+    if len(stripped) <= min_chunk_chars:
+        return []
+
+    target_steps = max(2, min(max_steps, 25))
+    step_size = max(min_chunk_chars, math.ceil(len(stripped) / target_steps))
+
+    prefixes: list[str] = []
+    pos = step_size
+    while pos < len(stripped):
+        # Snap forward slightly to whitespace/newline so words aren't cut in half
+        boundary = pos
+        lookahead_limit = min(len(stripped), pos + 30)
+        while boundary < lookahead_limit and not stripped[boundary].isspace():
+            boundary += 1
+        if boundary >= len(stripped):
+            break
+        prefix = stripped[:boundary].rstrip()
+        if prefix and (not prefixes or prefix != prefixes[-1]):
+            prefixes.append(prefix)
+        pos = boundary + step_size
+    return prefixes
 
 
 def is_authorized_message(
@@ -196,18 +231,25 @@ class TelegramBotClient:
         payload: dict[str, Any] | None = None,
         files: dict[str, Any] | None = None,
         timeout: float = 30.0,
+        client: httpx.Client | None = None,
     ) -> Any:
         url = f"{self._base}/{method}"
-        with self._make_client(timeout=timeout) as client:
+        if client is not None:
             if files is not None:
                 resp = client.post(url, data=payload or {}, files=files)
             else:
                 resp = client.post(url, json=payload or {})
-            try:
-                body = resp.json()
-            except ValueError:
-                resp.raise_for_status()
-                raise
+        else:
+            with self._make_client(timeout=timeout) as temp_client:
+                if files is not None:
+                    resp = temp_client.post(url, data=payload or {}, files=files)
+                else:
+                    resp = temp_client.post(url, json=payload or {})
+        try:
+            body = resp.json()
+        except ValueError:
+            resp.raise_for_status()
+            raise
         if not body.get("ok"):
             desc = body.get("description", "Unknown Telegram API error")
             code = body.get("error_code", resp.status_code)
@@ -327,6 +369,84 @@ class TelegramBotClient:
                 }
             )
         return sent
+
+    def stream_rich_message(
+        self,
+        markdown: str,
+        *,
+        message_thread_id: int | None = None,
+        is_rtl: bool = False,
+        reply_to_message_id: int | None = None,
+        disable_notification: bool = False,
+        steps: int = 10,
+        step_delay_ms: int = 180,
+        show_thinking: bool = False,
+    ) -> dict[str, Any]:
+        """Automatically stream a full Rich Markdown message via animated drafts, then persist it.
+
+        Reuses a single HTTP keep-alive connection for low-latency draft frames and
+        gracefully persists the full message via sendRichMessage even if a draft fails.
+        """
+        draft_id = (int(time.time() * 1000) % 2_000_000_000) or 1
+        delay_sec = max(0.05, min(step_delay_ms, 1000) / 1000.0)
+        chunks = chunk_text(markdown, max_len=MAX_RICH_MESSAGE_LENGTH)
+        first_chunk = chunks[0]
+        prefixes = build_stream_steps(first_chunk, max_steps=steps)
+
+        drafts_sent = 0
+        with self._make_client(timeout=30.0) as http_client:
+            if show_thinking:
+                think_payload: dict[str, Any] = {
+                    "chat_id": self.config.allowed_user_id,
+                    "draft_id": draft_id,
+                    "text": "",
+                }
+                if message_thread_id is not None:
+                    think_payload["message_thread_id"] = message_thread_id
+                try:
+                    self._request("sendMessageDraft", think_payload, client=http_client)
+                    drafts_sent += 1
+                    time.sleep(delay_sec)
+                except RuntimeError:
+                    pass
+
+            for prefix in prefixes:
+                draft_payload: dict[str, Any] = {
+                    "chat_id": self.config.allowed_user_id,
+                    "draft_id": draft_id,
+                    "rich_message": build_input_rich_message(
+                        markdown=prefix,
+                        is_rtl=is_rtl,
+                    ),
+                }
+                if message_thread_id is not None:
+                    draft_payload["message_thread_id"] = message_thread_id
+                try:
+                    self._request(
+                        "sendRichMessageDraft",
+                        draft_payload,
+                        client=http_client,
+                    )
+                    drafts_sent += 1
+                    time.sleep(delay_sec)
+                except RuntimeError:
+                    # Stop drafting on any API/rate-limit error and persist final message
+                    break
+
+        sent = self.send_rich_message(
+            markdown=markdown,
+            message_thread_id=message_thread_id,
+            is_rtl=is_rtl,
+            reply_to_message_id=reply_to_message_id,
+            disable_notification=disable_notification,
+        )
+        return {
+            "ok": True,
+            "draft_id": draft_id,
+            "drafts_sent": drafts_sent,
+            "chunks_sent": len(sent),
+            "messages": sent,
+        }
 
     # ------------------------------------------------------------------
     # Threaded Bot Chats / Forum Topics
