@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "telegram-bot-mcp"
+version = "0.1.0"
+description = "Security-first single-user Telegram Bot MCP server for Google Antigravity and Gemini agents"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.0.0",
+    "httpx[socks]>=0.27.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+telegram-bot-mcp = "telegram_bot_mcp.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
