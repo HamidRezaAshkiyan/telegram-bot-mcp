@@ -1,4 +1,4 @@
-"""Telegram Bot API client with single-user auth filtering and offset persistence."""
+"""Telegram Bot API client with single-user auth, rich messages, streaming drafts, and topics."""
 
 from __future__ import annotations
 
@@ -18,6 +18,41 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 MAX_MESSAGE_LENGTH = 4096
+MAX_RICH_MESSAGE_LENGTH = 32768
+
+# Official Telegram Bot API preset RGB icon colors for createForumTopic
+TOPIC_ICON_COLORS: dict[str, int] = {
+    "blue": 7322096,     # 0x6FB9F0
+    "yellow": 16766590,  # 0xFFD67E
+    "purple": 13338331,  # 0xCB86DB
+    "green": 9367192,    # 0x8EEE98
+    "pink": 16749490,    # 0xFF93B2
+    "red": 16478047,     # 0xFB6F5F
+}
+VALID_TOPIC_ICON_COLOR_INTS = set(TOPIC_ICON_COLORS.values())
+
+
+def resolve_topic_icon_color(color: int | str | None) -> int | None:
+    """Resolve a color name or RGB integer to a valid Telegram topic icon_color."""
+    if color is None or color == "":
+        return None
+    if isinstance(color, str):
+        key = color.strip().lower()
+        if key in TOPIC_ICON_COLORS:
+            return TOPIC_ICON_COLORS[key]
+        try:
+            color = int(key, 0)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid icon_color {color!r}. Use one of {list(TOPIC_ICON_COLORS)} "
+                f"or {sorted(VALID_TOPIC_ICON_COLOR_INTS)}."
+            ) from exc
+    if color not in VALID_TOPIC_ICON_COLOR_INTS:
+        raise ValueError(
+            f"Invalid icon_color {color}. Must be one of {sorted(VALID_TOPIC_ICON_COLOR_INTS)} "
+            f"or color names {list(TOPIC_ICON_COLORS)}."
+        )
+    return color
 
 
 def chunk_text(text: str, max_len: int = MAX_MESSAGE_LENGTH) -> list[str]:
@@ -57,7 +92,7 @@ def is_authorized_message(
 
 
 def format_incoming_message(update: dict[str, Any]) -> dict[str, Any] | None:
-    """Extract normalized fields from a Telegram update's message."""
+    """Extract normalized fields (including thread/topic info) from a Telegram update."""
     msg = update.get("message") or update.get("edited_message")
     if not isinstance(msg, dict):
         return None
@@ -74,6 +109,8 @@ def format_incoming_message(update: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "update_id": update.get("update_id"),
         "message_id": msg.get("message_id"),
+        "message_thread_id": msg.get("message_thread_id"),
+        "is_topic_message": bool(msg.get("is_topic_message")),
         "date_utc": iso_date,
         "text": text,
         "is_edited": "edited_message" in update,
@@ -82,6 +119,30 @@ def format_incoming_message(update: dict[str, Any]) -> dict[str, Any] | None:
         "has_document": bool(msg.get("document")),
         "has_voice": bool(msg.get("voice")),
     }
+
+
+def build_input_rich_message(
+    *,
+    markdown: str | None = None,
+    html: str | None = None,
+    is_rtl: bool = False,
+    skip_entity_detection: bool = False,
+) -> dict[str, Any]:
+    """Build a Telegram InputRichMessage dict (exactly one of markdown or html)."""
+    if bool(markdown is not None) == bool(html is not None):
+        raise ValueError("Provide exactly one of 'markdown' or 'html'.")
+
+    rich_message: dict[str, Any] = {}
+    if markdown is not None:
+        rich_message["markdown"] = markdown
+    else:
+        rich_message["html"] = html
+
+    if is_rtl:
+        rich_message["is_rtl"] = True
+    if skip_entity_detection:
+        rich_message["skip_entity_detection"] = True
+    return rich_message
 
 
 class UpdateStateStore:
@@ -142,25 +203,96 @@ class TelegramBotClient:
                 resp = client.post(url, data=payload or {}, files=files)
             else:
                 resp = client.post(url, json=payload or {})
-            resp.raise_for_status()
-            body = resp.json()
+            try:
+                body = resp.json()
+            except ValueError:
+                resp.raise_for_status()
+                raise
         if not body.get("ok"):
             desc = body.get("description", "Unknown Telegram API error")
-            code = body.get("error_code", "unknown")
+            code = body.get("error_code", resp.status_code)
             raise RuntimeError(f"Telegram API error ({code}): {desc}")
         return body.get("result")
 
     def get_me(self) -> dict[str, Any]:
         return self._request("getMe")
 
+    # ------------------------------------------------------------------
+    # Rich Messages & Standard Messages
+    # ------------------------------------------------------------------
+
+    def send_rich_message(
+        self,
+        *,
+        markdown: str | None = None,
+        html: str | None = None,
+        message_thread_id: int | None = None,
+        is_rtl: bool = False,
+        skip_entity_detection: bool = False,
+        reply_to_message_id: int | None = None,
+        disable_notification: bool = False,
+        fallback_to_plain: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Send a Telegram Rich Message (up to 32,768 chars per chunk, headings/tables/lists/code)."""
+        if bool(markdown is not None) == bool(html is not None):
+            raise ValueError("Provide exactly one of 'markdown' or 'html'.")
+
+        content = markdown if markdown is not None else (html or "")
+        is_markdown = markdown is not None
+        chunks = chunk_text(content, max_len=MAX_RICH_MESSAGE_LENGTH)
+        sent: list[dict[str, Any]] = []
+
+        for idx, chunk in enumerate(chunks):
+            rich_msg = build_input_rich_message(
+                markdown=chunk if is_markdown else None,
+                html=None if is_markdown else chunk,
+                is_rtl=is_rtl,
+                skip_entity_detection=skip_entity_detection,
+            )
+            payload: dict[str, Any] = {
+                "chat_id": self.config.allowed_user_id,
+                "rich_message": rich_msg,
+                "disable_notification": disable_notification,
+            }
+            if message_thread_id is not None:
+                payload["message_thread_id"] = message_thread_id
+            if reply_to_message_id is not None and idx == 0:
+                payload["reply_parameters"] = {"message_id": reply_to_message_id}
+
+            try:
+                result = self._request("sendRichMessage", payload)
+                sent.append(
+                    {
+                        "message_id": result.get("message_id"),
+                        "message_thread_id": result.get("message_thread_id"),
+                        "date": result.get("date"),
+                        "length": len(chunk),
+                        "format": "rich_markdown" if is_markdown else "rich_html",
+                    }
+                )
+            except RuntimeError:
+                if not fallback_to_plain:
+                    raise
+                fallback_results = self.send_message(
+                    text=chunk,
+                    parse_mode=None,
+                    message_thread_id=message_thread_id,
+                    reply_to_message_id=reply_to_message_id if idx == 0 else None,
+                    disable_notification=disable_notification,
+                )
+                sent.extend(fallback_results)
+        return sent
+
     def send_message(
         self,
         text: str,
-        parse_mode: str | None = "Markdown",
+        parse_mode: str | None = "MarkdownV2",
+        message_thread_id: int | None = None,
         reply_to_message_id: int | None = None,
         disable_notification: bool = False,
     ) -> list[dict[str, Any]]:
-        chunks = chunk_text(text)
+        """Send a standard text message (auto-chunks > 4096 chars, plain-text fallback)."""
+        chunks = chunk_text(text, max_len=MAX_MESSAGE_LENGTH)
         sent: list[dict[str, Any]] = []
         for idx, chunk in enumerate(chunks):
             payload: dict[str, Any] = {
@@ -170,31 +302,220 @@ class TelegramBotClient:
             }
             if parse_mode:
                 payload["parse_mode"] = parse_mode
-            if reply_to_message_id and idx == 0:
-                payload["reply_to_message_id"] = reply_to_message_id
+            if message_thread_id is not None:
+                payload["message_thread_id"] = message_thread_id
+            if reply_to_message_id is not None and idx == 0:
+                payload["reply_parameters"] = {"message_id": reply_to_message_id}
 
             try:
                 result = self._request("sendMessage", payload)
-            except (httpx.HTTPStatusError, RuntimeError):
+                used_format = parse_mode or "plain"
+            except RuntimeError:
                 if parse_mode:
-                    # Retry without parse_mode in case of Markdown escaping issues
                     payload.pop("parse_mode", None)
                     result = self._request("sendMessage", payload)
+                    used_format = "plain_fallback"
                 else:
                     raise
             sent.append(
                 {
                     "message_id": result.get("message_id"),
+                    "message_thread_id": result.get("message_thread_id"),
                     "date": result.get("date"),
                     "length": len(chunk),
+                    "format": used_format,
                 }
             )
         return sent
+
+    # ------------------------------------------------------------------
+    # Streaming Drafts (sendRichMessageDraft / sendMessageDraft)
+    # ------------------------------------------------------------------
+
+    def send_message_draft(
+        self,
+        draft_id: int,
+        text: str = "",
+        *,
+        parse_mode: str | None = None,
+        message_thread_id: int | None = None,
+        use_rich_markdown: bool = True,
+        is_rtl: bool = False,
+        can_stop: bool = False,
+        keep_on_stop: bool = False,
+    ) -> dict[str, Any]:
+        """Stream an ephemeral partial draft (pass empty text for 'Thinking...' placeholder)."""
+        if draft_id == 0:
+            raise ValueError("draft_id must be a non-zero integer.")
+
+        # Empty text shows Telegram's native "Thinking..." placeholder via sendMessageDraft
+        if not text:
+            payload: dict[str, Any] = {
+                "chat_id": self.config.allowed_user_id,
+                "draft_id": draft_id,
+                "text": "",
+            }
+            if message_thread_id is not None:
+                payload["message_thread_id"] = message_thread_id
+            if can_stop:
+                payload["can_stop"] = True
+            if keep_on_stop:
+                payload["keep_on_stop"] = True
+            ok = self._request("sendMessageDraft", payload)
+            return {"ok": bool(ok), "draft_id": draft_id, "mode": "thinking_placeholder"}
+
+        if use_rich_markdown and not parse_mode:
+            rich_payload: dict[str, Any] = {
+                "chat_id": self.config.allowed_user_id,
+                "draft_id": draft_id,
+                "rich_message": build_input_rich_message(
+                    markdown=text[:MAX_RICH_MESSAGE_LENGTH],
+                    is_rtl=is_rtl,
+                ),
+            }
+            if message_thread_id is not None:
+                rich_payload["message_thread_id"] = message_thread_id
+            if can_stop:
+                rich_payload["can_stop"] = True
+            if keep_on_stop:
+                rich_payload["keep_on_stop"] = True
+            try:
+                ok = self._request("sendRichMessageDraft", rich_payload)
+                return {"ok": bool(ok), "draft_id": draft_id, "mode": "rich_markdown"}
+            except RuntimeError:
+                # Fallback to standard sendMessageDraft if rich draft fails
+                pass
+
+        std_payload: dict[str, Any] = {
+            "chat_id": self.config.allowed_user_id,
+            "draft_id": draft_id,
+            "text": text[:MAX_MESSAGE_LENGTH],
+        }
+        if parse_mode:
+            std_payload["parse_mode"] = parse_mode
+        if message_thread_id is not None:
+            std_payload["message_thread_id"] = message_thread_id
+        if can_stop:
+            std_payload["can_stop"] = True
+        if keep_on_stop:
+            std_payload["keep_on_stop"] = True
+
+        try:
+            ok = self._request("sendMessageDraft", std_payload)
+            mode = parse_mode or "plain"
+        except RuntimeError:
+            if parse_mode:
+                std_payload.pop("parse_mode", None)
+                ok = self._request("sendMessageDraft", std_payload)
+                mode = "plain_fallback"
+            else:
+                raise
+        return {"ok": bool(ok), "draft_id": draft_id, "mode": mode}
+
+    # ------------------------------------------------------------------
+    # Threaded Bot Chats / Forum Topics
+    # ------------------------------------------------------------------
+
+    def create_forum_topic(
+        self,
+        name: str,
+        icon_color: int | str | None = None,
+        icon_custom_emoji_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a new topic in the private bot chat (requires threaded/topics mode)."""
+        clean_name = name.strip()
+        if not clean_name or len(clean_name) > 128:
+            raise ValueError("Topic name must be between 1 and 128 characters.")
+
+        payload: dict[str, Any] = {
+            "chat_id": self.config.allowed_user_id,
+            "name": clean_name,
+        }
+        resolved_color = resolve_topic_icon_color(icon_color)
+        if resolved_color is not None:
+            payload["icon_color"] = resolved_color
+        if icon_custom_emoji_id:
+            payload["icon_custom_emoji_id"] = icon_custom_emoji_id
+
+        result = self._request("createForumTopic", payload)
+        return {
+            "message_thread_id": result.get("message_thread_id"),
+            "name": result.get("name"),
+            "icon_color": result.get("icon_color"),
+            "icon_custom_emoji_id": result.get("icon_custom_emoji_id"),
+        }
+
+    def edit_forum_topic(
+        self,
+        message_thread_id: int,
+        name: str | None = None,
+        icon_custom_emoji_id: str | None = None,
+    ) -> bool:
+        payload: dict[str, Any] = {
+            "chat_id": self.config.allowed_user_id,
+            "message_thread_id": message_thread_id,
+        }
+        if name is not None:
+            if len(name) > 128:
+                raise ValueError("Topic name must be at most 128 characters.")
+            payload["name"] = name
+        if icon_custom_emoji_id is not None:
+            payload["icon_custom_emoji_id"] = icon_custom_emoji_id
+        return bool(self._request("editForumTopic", payload))
+
+    def close_forum_topic(self, message_thread_id: int) -> bool:
+        return bool(
+            self._request(
+                "closeForumTopic",
+                {
+                    "chat_id": self.config.allowed_user_id,
+                    "message_thread_id": message_thread_id,
+                },
+            )
+        )
+
+    def reopen_forum_topic(self, message_thread_id: int) -> bool:
+        return bool(
+            self._request(
+                "reopenForumTopic",
+                {
+                    "chat_id": self.config.allowed_user_id,
+                    "message_thread_id": message_thread_id,
+                },
+            )
+        )
+
+    def delete_forum_topic(self, message_thread_id: int) -> bool:
+        return bool(
+            self._request(
+                "deleteForumTopic",
+                {
+                    "chat_id": self.config.allowed_user_id,
+                    "message_thread_id": message_thread_id,
+                },
+            )
+        )
+
+    def get_forum_topic_icon_stickers(self) -> list[dict[str, Any]]:
+        stickers = self._request("getForumTopicIconStickers")
+        return [
+            {
+                "emoji": s.get("emoji"),
+                "custom_emoji_id": s.get("custom_emoji_id"),
+            }
+            for s in stickers
+            if isinstance(s, dict)
+        ]
+
+    # ------------------------------------------------------------------
+    # Documents & Updates
+    # ------------------------------------------------------------------
 
     def send_document(
         self,
         file_path: str | Path,
         caption: str | None = None,
+        message_thread_id: int | None = None,
         disable_notification: bool = False,
     ) -> dict[str, Any]:
         path = Path(file_path).expanduser().resolve()
@@ -207,6 +528,8 @@ class TelegramBotClient:
         }
         if caption:
             payload["caption"] = caption[:1024]
+        if message_thread_id is not None:
+            payload["message_thread_id"] = str(message_thread_id)
 
         with path.open("rb") as fh:
             result = self._request(
@@ -217,6 +540,7 @@ class TelegramBotClient:
             )
         return {
             "message_id": result.get("message_id"),
+            "message_thread_id": result.get("message_thread_id"),
             "file_name": path.name,
             "date": result.get("date"),
         }
@@ -226,6 +550,7 @@ class TelegramBotClient:
         limit: int = 20,
         timeout: int = 0,
         mark_as_read: bool = True,
+        message_thread_id: int | None = None,
     ) -> dict[str, Any]:
         last_id = self.state.get_last_update_id()
         payload: dict[str, Any] = {
@@ -243,6 +568,7 @@ class TelegramBotClient:
         )
 
         authorized_messages: list[dict[str, Any]] = []
+        other_thread_messages: list[dict[str, Any]] = []
         ignored_count = 0
         highest_update_id = last_id
 
@@ -262,28 +588,53 @@ class TelegramBotClient:
                 continue
 
             formatted = format_incoming_message(update)
-            if formatted is not None:
-                authorized_messages.append(formatted)
+            if formatted is None:
+                continue
+
+            if (
+                message_thread_id is not None
+                and formatted.get("message_thread_id") != message_thread_id
+            ):
+                other_thread_messages.append(formatted)
+                continue
+
+            authorized_messages.append(formatted)
 
         if mark_as_read and highest_update_id is not None and highest_update_id != last_id:
             self.state.set_last_update_id(highest_update_id)
 
-        return {
+        response: dict[str, Any] = {
             "messages": authorized_messages,
             "count": len(authorized_messages),
             "ignored_unauthorized_count": ignored_count,
             "last_update_id": highest_update_id,
         }
+        if message_thread_id is not None:
+            response["filtered_thread_id"] = message_thread_id
+            response["other_thread_messages"] = other_thread_messages
+        return response
 
     def wait_for_reply(
         self,
         prompt: str | None = None,
         timeout_seconds: int = 120,
         poll_interval: int = 10,
+        message_thread_id: int | None = None,
+        use_rich_markdown: bool = True,
     ) -> dict[str, Any]:
         """Optionally send a prompt and long-poll until the authorized user replies."""
         if prompt:
-            self.send_message(prompt)
+            if use_rich_markdown:
+                self.send_rich_message(
+                    markdown=prompt,
+                    message_thread_id=message_thread_id,
+                )
+            else:
+                self.send_message(
+                    text=prompt,
+                    parse_mode=None,
+                    message_thread_id=message_thread_id,
+                )
 
         deadline = time.monotonic() + max(5, min(timeout_seconds, 300))
         poll_secs = max(1, min(poll_interval, 30))
@@ -297,6 +648,7 @@ class TelegramBotClient:
                 limit=10,
                 timeout=min(poll_secs, remaining),
                 mark_as_read=True,
+                message_thread_id=message_thread_id,
             )
             if result["messages"]:
                 return {
