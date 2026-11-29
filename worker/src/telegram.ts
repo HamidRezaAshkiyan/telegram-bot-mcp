@@ -136,6 +136,27 @@ export class TelegramBotClient {
     return body.result as T;
   }
 
+  private async requestMultipart<T = unknown>(
+    method: string,
+    formData: FormData
+  ): Promise<T> {
+    const resp = await fetch(`${this.baseUrl}/${method}`, {
+      method: "POST",
+      body: formData,
+    });
+
+    const body = (await resp.json().catch(() => null)) as
+      | { ok?: boolean; result?: T; description?: string; error_code?: number }
+      | null;
+
+    if (!body || !body.ok) {
+      const code = body?.error_code ?? resp.status;
+      const desc = body?.description ?? `HTTP ${resp.status}`;
+      throw new Error(`Telegram API error (${code}): ${desc}`);
+    }
+    return body.result as T;
+  }
+
   async getMe(): Promise<Record<string, unknown>> {
     const info = await this.request<Record<string, unknown>>("getMe");
     return {
@@ -353,6 +374,131 @@ export class TelegramBotClient {
     }));
   }
 
+  async sendDocument(opts: {
+    document_url?: string;
+    file_id?: string;
+    content_base64?: string;
+    content_text?: string;
+    filename?: string;
+    mime_type?: string;
+    caption?: string;
+    parse_mode?: string;
+    message_thread_id?: number;
+    reply_to_message_id?: number;
+    disable_content_type_detection?: boolean;
+    disable_notification?: boolean;
+  }): Promise<Record<string, unknown>> {
+    const sources = [
+      opts.document_url !== undefined && opts.document_url !== "",
+      opts.file_id !== undefined && opts.file_id !== "",
+      opts.content_base64 !== undefined && opts.content_base64 !== "",
+      opts.content_text !== undefined,
+    ].filter(Boolean);
+
+    if (sources.length !== 1) {
+      throw new Error(
+        "Provide exactly one document source: 'document_url', 'file_id', 'content_base64', or 'content_text'."
+      );
+    }
+
+    const caption = opts.caption ? opts.caption.slice(0, 1024) : undefined;
+    const parseMode = opts.parse_mode?.trim() || undefined;
+
+    const uploadMultipart = async (
+      blob: Blob,
+      filename: string,
+      deliveryMethod: string
+    ): Promise<Record<string, unknown>> => {
+      const form = new FormData();
+      form.append("chat_id", String(this.allowedUserId));
+      form.append("document", blob, filename);
+      if (caption) form.append("caption", caption);
+      if (parseMode) form.append("parse_mode", parseMode);
+      if (opts.message_thread_id !== undefined) {
+        form.append("message_thread_id", String(opts.message_thread_id));
+      }
+      if (opts.reply_to_message_id !== undefined) {
+        form.append("reply_parameters", JSON.stringify({ message_id: opts.reply_to_message_id }));
+      }
+      if (opts.disable_content_type_detection) {
+        form.append("disable_content_type_detection", "true");
+      }
+      if (opts.disable_notification) {
+        form.append("disable_notification", "true");
+      }
+
+      const result = await this.requestMultipart<Record<string, unknown>>("sendDocument", form);
+      return formatDocumentResult(result, filename, deliveryMethod);
+    };
+
+    if (opts.content_text !== undefined) {
+      const filename = opts.filename?.trim() || "document.txt";
+      const blob = new Blob([opts.content_text], {
+        type: opts.mime_type?.trim() || "text/plain; charset=utf-8",
+      });
+      return await uploadMultipart(blob, filename, "multipart_text");
+    }
+
+    if (opts.content_base64 !== undefined) {
+      const filename = opts.filename?.trim();
+      if (!filename) {
+        throw new Error("'filename' is required when using 'content_base64' (e.g., 'report.pdf' or 'track.mp3').");
+      }
+      const bytes = decodeBase64(opts.content_base64);
+      const blob = new Blob([bytes], {
+        type: opts.mime_type?.trim() || "application/octet-stream",
+      });
+      return await uploadMultipart(blob, filename, "multipart_base64");
+    }
+
+    const documentRef = (opts.file_id ?? opts.document_url)!.trim();
+    const payload: Record<string, unknown> = {
+      chat_id: this.allowedUserId,
+      document: documentRef,
+      disable_notification: Boolean(opts.disable_notification),
+    };
+    if (caption) payload.caption = caption;
+    if (parseMode) payload.parse_mode = parseMode;
+    if (opts.message_thread_id !== undefined) {
+      payload.message_thread_id = opts.message_thread_id;
+    }
+    if (opts.reply_to_message_id !== undefined) {
+      payload.reply_parameters = { message_id: opts.reply_to_message_id };
+    }
+    if (opts.disable_content_type_detection) {
+      payload.disable_content_type_detection = true;
+    }
+
+    try {
+      const result = await this.request<Record<string, unknown>>("sendDocument", payload);
+      return formatDocumentResult(
+        result,
+        opts.filename?.trim(),
+        opts.file_id ? "file_id" : "telegram_url"
+      );
+    } catch (err) {
+      // If Telegram could not fetch document_url directly (e.g. redirects, headers, MIME),
+      // fetch it from the Worker and upload via multipart/form-data.
+      if (!opts.document_url) throw err;
+      const fetched = await fetch(opts.document_url);
+      if (!fetched.ok) {
+        throw new Error(
+          `Telegram rejected URL and Worker fetch failed (${fetched.status}): ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+      const contentType =
+        opts.mime_type?.trim() ||
+        fetched.headers.get("content-type")?.split(";")[0]?.trim() ||
+        "application/octet-stream";
+      const buf = await fetched.arrayBuffer();
+      const filename = opts.filename?.trim() || inferFilenameFromUrl(opts.document_url);
+      const blob = new Blob([buf], { type: contentType });
+      return await uploadMultipart(blob, filename, "worker_fetch_multipart");
+    }
+  }
+
   async getUpdates(opts: {
     limit?: number;
     offset?: number;
@@ -425,4 +571,47 @@ export class TelegramBotClient {
     }
     return response;
   }
+}
+
+function decodeBase64(input: string): Uint8Array {
+  const stripped = input.replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+  const binary = atob(stripped);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function inferFilenameFromUrl(rawUrl: string): string {
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    const segment = pathname.split("/").filter(Boolean).pop();
+    if (segment && segment.includes(".")) {
+      return decodeURIComponent(segment).slice(0, 128);
+    }
+  } catch {
+    // fallback below
+  }
+  return "document.bin";
+}
+
+function formatDocumentResult(
+  result: Record<string, unknown>,
+  fallbackFilename: string | undefined,
+  deliveryMethod: string
+): Record<string, unknown> {
+  const doc = (result.document ?? result.audio ?? result.video ?? {}) as Record<string, unknown>;
+  return {
+    ok: true,
+    message_id: result.message_id,
+    message_thread_id: result.message_thread_id ?? null,
+    date: result.date,
+    file_id: doc.file_id ?? null,
+    file_unique_id: doc.file_unique_id ?? null,
+    file_name: doc.file_name ?? fallbackFilename ?? null,
+    mime_type: doc.mime_type ?? null,
+    file_size: doc.file_size ?? null,
+    delivery_method: deliveryMethod,
+  };
 }

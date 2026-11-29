@@ -113,6 +113,7 @@ curl -sS -X POST "https://<your-worker>.workers.dev/mcp/<YOUR_MCP_AUTH_TOKEN>" \
 | `telegram_reopen_topic` | Reopens a closed topic (`reopenForumTopic`). |
 | `telegram_delete_topic` | Deletes a topic and its messages (`deleteForumTopic`). |
 | `telegram_get_topic_icon_stickers` | Lists custom emoji stickers allowed as topic icons. |
+| `telegram_send_document` | Sends any file (PDF, MP3/WAV, ZIP, CSV, Markdown, etc.) via `document_url`, `content_base64`, `content_text`, or `file_id`, into an existing or new thread. |
 | `telegram_get_updates` | Fetches recent private messages from the authorized user (with optional `message_thread_id` filter). |
 
 ---

@@ -235,6 +235,81 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: "telegram_send_document",
+    description:
+      "Send a general file/document (PDF, music/audio MP3/WAV, ZIP, CSV, Markdown, JSON, images, etc.) via Telegram Bot API sendDocument (up to 50 MB). Provide exactly one of: document_url (public HTTP/HTTPS URL, with automatic Worker fetch fallback), content_base64 (base64-encoded binary + filename), content_text (plain/UTF-8 text + filename), or file_id (existing Telegram file_id). Optionally pass message_thread_id or new_thread_name to post into a thread.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        document_url: {
+          type: "string",
+          description: "Public HTTP/HTTPS URL of the file to send (e.g., PDF, MP3, ZIP).",
+        },
+        content_base64: {
+          type: "string",
+          description:
+            "Base64-encoded binary file content (optional data: URI prefix allowed). Requires filename.",
+        },
+        content_text: {
+          type: "string",
+          description:
+            "UTF-8 text file content (e.g., Markdown, CSV, JSON, HTML, code). Defaults to filename 'document.txt' if omitted.",
+        },
+        file_id: {
+          type: "string",
+          description: "Existing Telegram file_id to resend without re-uploading.",
+        },
+        filename: {
+          type: "string",
+          description:
+            "Filename with extension (e.g., 'report.pdf', 'song.mp3', 'jobs.md'). Required for content_base64.",
+        },
+        mime_type: {
+          type: "string",
+          description:
+            "Optional MIME type (e.g., 'application/pdf', 'audio/mpeg', 'text/markdown').",
+        },
+        caption: {
+          type: "string",
+          description: "Optional document caption (up to 1024 characters).",
+        },
+        parse_mode: {
+          type: "string",
+          enum: ["HTML", "MarkdownV2", ""],
+          description: "Optional parse_mode for caption formatting.",
+        },
+        message_thread_id: {
+          type: "integer",
+          description: "Optional existing topic/thread ID to send the document into.",
+        },
+        new_thread_name: {
+          type: "string",
+          description:
+            "Optional title to create a brand-new Telegram topic/thread and send the document inside it (ignored if message_thread_id is provided).",
+        },
+        icon_color: {
+          type: "string",
+          enum: ["blue", "yellow", "purple", "green", "pink", "red"],
+          description: "Optional icon color when creating a new thread via new_thread_name.",
+        },
+        reply_to_message_id: {
+          type: "integer",
+          description: "Optional Telegram message ID to reply to.",
+        },
+        disable_content_type_detection: {
+          type: "boolean",
+          description:
+            "Disables automatic server-side content type detection for uploaded files.",
+        },
+        disable_notification: {
+          type: "boolean",
+          description: "Send silently if true.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "telegram_get_updates",
     description:
       "Fetch recent private messages from the authorized Telegram user (optionally filtered by message_thread_id).",
@@ -389,6 +464,35 @@ async function executeTool(
     case "telegram_get_topic_icon_stickers": {
       const stickers = await client.getForumTopicIconStickers();
       return { count: stickers.length, stickers };
+    }
+
+    case "telegram_send_document": {
+      let threadId = args.message_thread_id as number | undefined;
+      let createdTopic: Record<string, unknown> | undefined;
+      if (threadId === undefined && typeof args.new_thread_name === "string" && args.new_thread_name.trim()) {
+        createdTopic = await client.createForumTopic({
+          name: args.new_thread_name,
+          icon_color: args.icon_color as string | number | undefined,
+        });
+        threadId = createdTopic.message_thread_id as number;
+      }
+
+      const result = await client.sendDocument({
+        document_url: args.document_url as string | undefined,
+        file_id: args.file_id as string | undefined,
+        content_base64: args.content_base64 as string | undefined,
+        content_text: args.content_text as string | undefined,
+        filename: args.filename as string | undefined,
+        mime_type: args.mime_type as string | undefined,
+        caption: args.caption as string | undefined,
+        parse_mode: args.parse_mode as string | undefined,
+        message_thread_id: threadId,
+        reply_to_message_id: args.reply_to_message_id as number | undefined,
+        disable_content_type_detection: Boolean(args.disable_content_type_detection),
+        disable_notification: Boolean(args.disable_notification),
+      });
+
+      return createdTopic ? { ...result, topic: createdTopic } : result;
     }
 
     case "telegram_get_updates":
