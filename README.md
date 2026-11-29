@@ -35,7 +35,41 @@ To use `telegram_create_topic` in your private chat with your bot:
 2. Run `/mybots` → select your bot → **Bot Settings** → **Threaded Mode** (or **Topics**) → **Turn On**.
 3. Call `telegram_get_bot_info` to confirm `has_topics_enabled: true`.
 
-## Setup
+## Deployment Modes
+
+This repository supports **two ways** to run the Telegram Bot MCP server:
+
+1. **Local Python Server (stdio — root directory):** Best for local machine usage with file uploads (`telegram_send_document`), persistent `update_id` cursor, and single-call animated streaming (`telegram_stream_message`).
+2. **Cloudflare Worker (Streamable HTTP — [`worker/`](./worker/README.md)):** Serverless, always-online remote MCP server over HTTPS with `telegram_send_in_new_thread` for one-call threaded digests (e.g., daily job news).
+
+### Quick Start — Cloudflare Worker (Remote Streamable HTTP)
+
+```bash
+cd worker
+npm install
+npx wrangler deploy
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put TELEGRAM_ALLOWED_USER_ID
+npx wrangler secret put MCP_AUTH_TOKEN
+```
+
+Then add to `~/.gemini/config/mcp_config.json` (`chmod 600`):
+
+```json
+{
+  "mcpServers": {
+    "telegram-bot-cf": {
+      "url": "https://<your-worker>.workers.dev/mcp/<YOUR_MCP_AUTH_TOKEN>"
+    }
+  }
+}
+```
+
+See [`worker/README.md`](./worker/README.md) for full deployment, `Authorization: Bearer` header usage, `curl` tests, and tool details.
+
+---
+
+## Setup (Local Python stdio)
 
 ```bash
 python3.12 -m venv .venv

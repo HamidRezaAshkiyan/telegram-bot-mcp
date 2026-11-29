@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local `npm run dev` testing (never commit .dev.vars)
+TELEGRAM_BOT_TOKEN=your-bot-token-here
+TELEGRAM_ALLOWED_USER_ID=123456789
+MCP_AUTH_TOKEN=replace-with-random-secret

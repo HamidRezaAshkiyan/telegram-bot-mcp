@@ -19,8 +19,19 @@ telegram-bot-mcp/
 │   ├── config.py          # Env / .env loader & validation
 │   ├── telegram_client.py # Bot API wrapper (rich messages, single-call streaming, topics, auth, state)
 │   └── server.py          # MCPServer tool definitions (13 tools)
-└── tests/
-    └── test_telegram_mcp.py
+├── tests/
+│   └── test_telegram_mcp.py
+└── worker/                # Cloudflare Worker (TypeScript, Streamable HTTP MCP, 11 tools)
+    ├── wrangler.toml
+    ├── package.json
+    ├── tsconfig.json
+    ├── .dev.vars.example
+    ├── README.md
+    ├── AGENTS.md
+    └── src/
+        ├── index.ts       # Worker fetch handler, constant-time auth, CORS, Streamable HTTP
+        ├── mcp.ts         # JSON-RPC 2.0 MCP methods & tool definitions
+        └── telegram.ts    # Telegram Bot API client (rich messages, topics, single-user auth)
 ```
 
 ## Development & Test Commands
